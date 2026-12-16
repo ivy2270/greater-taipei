@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>廠商資料上傳｜2027大台北國際牙展</title>
+<title>廠商資料上傳｜大台北國際牙展</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
@@ -36,6 +36,7 @@
   }
   .notice p { margin: 0 0 8px; }
   .notice p:last-child { margin-bottom: 0; }
+  .notice a.ref { color: var(--accent); font-weight: 500; }
   .line-btn {
     display: inline-block; background: var(--line-green); color: #fff; text-decoration: none;
     font-weight: 700; padding: 6px 14px; border-radius: 999px; margin-top: 4px;
@@ -131,6 +132,7 @@
   <div class="notice">
     <p><b>送出後無法在此頁面修改，請盡量備齊所有資料後一次上傳，以免遺漏。</b></p>
     <p>收到資料後會上傳至雙北大會官網，供醫師先行參考選購。</p>
+    <p>參考範例：<a class="ref" href="https://greatertaipei-dental.org.tw/exhibition/" target="_blank" rel="noopener">雙北大會官網-牙材展示會</a>（可看廠商介紹範例）</p>
     <p>主辦單位保有決定資料呈現方式及內容多寡之權利。如有任何與大會網站廠商介紹的問題（如更換上架內容等），請聯絡 LINE 官方帳號：<br>
       <a class="line-btn" href="https://lin.ee/pbEIzcg" target="_blank" rel="noopener">加入 LINE 官方帳號</a></p>
     <p>其他問題請洽大會牙展組。</p>
@@ -215,7 +217,7 @@
 
 <script>
 /* ===== 設定 ===== */
-const GAS_URL = 'https://script.google.com/macros/s/AKfycbwvmFjHglON_AR0domw1mmi5VA-zHZQYmokTbiHWrq30fB03H-PHqfyZu6deFrBThU3Rw/exec';
+const GAS_URL = '請貼上GAS網頁應用程式網址';
 const MAX_IMG = 500 * 1024;
 const MAX_DOC = 5 * 1024 * 1024;
 const MAX_EXTRA = 10;
@@ -278,21 +280,32 @@ function renderExtras() {
 }
 
 /* ===== 選檔 ===== */
-$('mainIn').addEventListener('change', e => {
+// 選檔當下就把檔案內容讀進記憶體，之後即使原檔被移動、改名或在雲端未下載，也不影響上傳
+async function snapshot(f) {
+  const buf = await f.arrayBuffer();
+  return new File([buf], f.name, { type: f.type, lastModified: f.lastModified });
+}
+const readFailMsg = name =>
+  `無法讀取「${name}」。請先把檔案複製到桌面（若檔案存放在雲端硬碟，請先下載到電腦），並關閉正在開啟此檔案的程式，再重新選取。`;
+
+$('mainIn').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
   const msg = checkImage(f);
   setErr('main', msg);
-  if (!msg) { state.main = f; renderMain(); }
+  if (msg) return;
+  try { state.main = await snapshot(f); renderMain(); }
+  catch { setErr('main', readFailMsg(f.name)); }
 });
-$('docIn').addEventListener('change', e => {
+$('docIn').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
   const msg = checkDoc(f);
   if (msg) { setErr('intro', msg); return; }
-  setErr('intro', ''); state.doc = f; renderDoc();
+  try { state.doc = await snapshot(f); setErr('intro', ''); renderDoc(); }
+  catch { setErr('intro', readFailMsg(f.name)); }
 });
-$('extraIn').addEventListener('change', e => {
+$('extraIn').addEventListener('change', async e => {
   const files = [...e.target.files]; e.target.value = '';
   const errs = [];
   for (const f of files) {
@@ -300,7 +313,8 @@ $('extraIn').addEventListener('change', e => {
     const msg = checkImage(f);
     if (msg) { errs.push(msg); continue; }
     if (state.extras.some(x => x.name === f.name && x.size === f.size)) continue;
-    state.extras.push(f);
+    try { state.extras.push(await snapshot(f)); }
+    catch { errs.push(readFailMsg(f.name)); }
   }
   setErr('extra', errs.join('\n'));
   renderExtras();
@@ -366,7 +380,7 @@ function toBase64(file) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(String(r.result).split(',')[1]);
-    r.onerror = () => reject(new Error('讀取檔案失敗：' + file.name));
+    r.onerror = () => { const e = new Error(readFailMsg(file.name)); e.code = 'READ'; reject(e); };
     r.readAsDataURL(file);
   });
 }
@@ -448,7 +462,9 @@ $('form').addEventListener('submit', async e => {
     $('done').classList.add('on');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (err) {
-    $('progErr').textContent = '上傳未完成：' + err.message + '\n已上傳的檔案不會重複送出，請檢查網路後再按一次「送出資料」。';
+    $('progErr').textContent = err.code === 'READ'
+      ? '上傳未完成：' + err.message + '\n請將該檔案移除並重新選取後，再按一次「重新送出」。'
+      : '上傳未完成：' + err.message + '\n已上傳的檔案不會重複送出，請檢查網路後再按一次「送出資料」。';
     $('submitBtn').textContent = '重新送出';
   } finally {
     window.removeEventListener('beforeunload', onLeave);
