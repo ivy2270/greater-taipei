@@ -255,7 +255,7 @@ function row(f, onRemove, isImg) {
   else { thumb = document.createElement('div'); thumb.className = 'doc-ic'; thumb.textContent = f.name.split('.').pop().toUpperCase(); }
   const meta = document.createElement('div'); meta.className = 'meta';
   const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = f.name;
-  const sz = document.createElement('div'); sz.className = 'sz'; sz.textContent = fmtSize(f.size);
+  const sz = document.createElement('div'); sz.className = 'sz'; sz.textContent = fmtSize(f.size) + (f.fixedFrom ? `（原檔名「${f.fixedFrom}」，副檔名已依實際格式修正）` : '');
   meta.append(nm, sz);
   const btn = document.createElement('button'); btn.type = 'button'; btn.textContent = '移除';
   btn.setAttribute('aria-label', '移除 ' + f.name);
@@ -288,14 +288,44 @@ async function snapshot(f) {
 const readFailMsg = name =>
   `無法讀取「${name}」。請先把檔案複製到桌面（若檔案存放在雲端硬碟，請先下載到電腦），並關閉正在開啟此檔案的程式，再重新選取。`;
 
+// 依檔案開頭的標記判斷圖片實際格式（不看副檔名）
+function sniffImage(buf) {
+  const b = new Uint8Array(buf.slice(0, 12));
+  const at = (i, s) => [...s].every((c, k) => b[i + k] === c.charCodeAt(0));
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) return 'png';
+  if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'jpg';
+  if (at(0, 'RIFF') && at(8, 'WEBP')) return 'WebP';
+  if (at(0, 'GIF8')) return 'GIF';
+  if (at(4, 'ftyp')) return 'HEIC';
+  if (b[0] === 0x42 && b[1] === 0x4D) return 'BMP';
+  return '';
+}
+// 圖片：讀入記憶體 + 依實際格式修正副檔名；實際格式不是 jpg/png 則丟出 FORMAT 錯誤
+async function snapshotImage(f) {
+  const buf = await f.arrayBuffer();
+  const kind = sniffImage(buf);
+  if (kind !== 'png' && kind !== 'jpg') {
+    const err = new Error(`「${f.name}」的實際格式${kind ? '是 ' + kind : '無法辨識'}，不是 jpg 或 png。請用圖片軟體另存新檔為 jpg 或 png 後再上傳。`);
+    err.code = 'FORMAT'; throw err;
+  }
+  const m = f.name.match(/\.([^.]*)$/);
+  const ext = m ? m[1].toLowerCase() : '';
+  const okExt = kind === 'png' ? ext === 'png' : (ext === 'jpg' || ext === 'jpeg');
+  const name = okExt ? f.name : f.name.replace(/\.[^.]*$/, '') + (kind === 'png' ? '.png' : '.jpg');
+  const out = new File([buf], name, { type: kind === 'png' ? 'image/png' : 'image/jpeg', lastModified: f.lastModified });
+  if (!okExt) out.fixedFrom = f.name; // 供畫面提示
+  return out;
+}
+const imgErr = (err, f) => err.code === 'FORMAT' ? err.message : readFailMsg(f.name);
+
 $('mainIn').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
   const msg = checkImage(f);
   setErr('main', msg);
   if (msg) return;
-  try { state.main = await snapshot(f); renderMain(); }
-  catch { setErr('main', readFailMsg(f.name)); }
+  try { state.main = await snapshotImage(f); renderMain(); }
+  catch (err) { setErr('main', imgErr(err, f)); }
 });
 $('docIn').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = '';
@@ -312,9 +342,11 @@ $('extraIn').addEventListener('change', async e => {
     if (state.extras.length >= MAX_EXTRA) { errs.push(`最多 ${MAX_EXTRA} 張，「${f.name}」未加入。`); continue; }
     const msg = checkImage(f);
     if (msg) { errs.push(msg); continue; }
-    if (state.extras.some(x => x.name === f.name && x.size === f.size)) continue;
-    try { state.extras.push(await snapshot(f)); }
-    catch { errs.push(readFailMsg(f.name)); }
+    try {
+      const s = await snapshotImage(f);
+      if (state.extras.some(x => x.name === s.name && x.size === s.size)) continue;
+      state.extras.push(s);
+    } catch (err) { errs.push(imgErr(err, f)); }
   }
   setErr('extra', errs.join('\n'));
   renderExtras();
@@ -394,7 +426,7 @@ async function api(payload) {
     console.warn('[upload] 伺服器回應不是 JSON', payload.action, res.status, text.slice(0, 200));
     throw new Error('伺服器回應異常（' + payload.action + '，狀態碼 ' + res.status + '）');
   }
-  if (!data.ok) throw new Error(data.error || '伺服器錯誤');
+  if (!data.ok) { const err = new Error(data.error || '伺服器錯誤'); err.code = 'SERVER'; throw err; }
   return data;
 }
 function toBase64(file) {
@@ -487,9 +519,12 @@ $('form').addEventListener('submit', async e => {
     $('done').classList.add('on');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (err) {
-    $('progErr').textContent = err.code === 'READ'
-      ? '上傳未完成：' + err.message + '\n請將該檔案移除並重新選取後，再按一次「重新送出」。'
-      : '上傳未完成：' + err.message + '\n已上傳的檔案不會重複送出，請檢查網路後再按一次「送出資料」。';
+    const hint = err.code === 'READ'
+      ? '請將該檔案移除並重新選取後，再按一次「重新送出」。'
+      : err.code === 'SERVER'
+        ? '請依上述訊息確認檔案後，再按一次「重新送出」；若持續發生，請聯絡 LINE 官方帳號。'
+        : '已上傳的檔案不會重複送出，請檢查網路後再按一次「重新送出」。';
+    $('progErr').textContent = '上傳未完成：' + err.message + '\n' + hint;
     $('submitBtn').textContent = '重新送出';
   } finally {
     window.removeEventListener('beforeunload', onLeave);
